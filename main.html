@@ -1,0 +1,407 @@
+<script>
+  // --- Chord & Note Library ---
+  // Strings ordered low to high: [E2, A2, D3, G3, B3, E4]
+  // -1 = mute (X), 0 = open (O), 1+ = fret number
+  const CHORDS = {
+    G: { frets: [3, 2, 0, 0, 0, 3], rootNotes: ["G", "B", "D"], color: "#f59e0b" },
+    C: { frets: [-1, 3, 2, 0, 1, 0], rootNotes: ["C", "E", "G"], color: "#38bdf8" },
+    D: { frets: [-1, -1, 0, 2, 3, 2], rootNotes: ["D", "F#", "A"], color: "#10b981" },
+    Am: { frets: [-1, 0, 2, 2, 1, 0], rootNotes: ["A", "C", "E"], color: "#a78bfa" },
+    F: { frets: [-1, -1, 3, 2, 1, 1], rootNotes: ["F", "A", "C"], color: "#fb7185" },
+    E: { frets: [0, 2, 2, 1, 0, 0], rootNotes: ["E", "G#", "B"], color: "#f97316" },
+    A: { frets: [-1, 0, 2, 2, 2, 0], rootNotes: ["A", "C#", "E"], color: "#2dd4bf" },
+    "Open E": { frets: [0, -1, -1, -1, -1, -1], rootNotes: ["E"], color: "#f59e0b" },
+    "Open A": { frets: [-1, 0, -1, -1, -1, -1], rootNotes: ["A"], color: "#38bdf8" },
+    "Open D": { frets: [-1, -1, 0, -1, -1, -1], rootNotes: ["D"], color: "#10b981" },
+    "Open G": { frets: [-1, -1, -1, 0, -1, -1], rootNotes: ["G"], color: "#a78bfa" },
+    "Open B": { frets: [-1, -1, -1, -1, 0, -1], rootNotes: ["B"], color: "#fb7185" },
+    "High E": { frets: [-1, -1, -1, -1, -1, 0], rootNotes: ["E"], color: "#2dd4bf" }
+  };
+
+  const TRACKS = {
+    campfire: ["G", "G", "C", "C", "D", "D", "G", "G"],
+    pop4: ["C", "C", "G", "G", "Am", "Am", "F", "F"],
+    rock: ["E", "E", "A", "A", "D", "D", "A", "E"],
+    scale: ["Open E", "Open A", "Open D", "Open G", "Open B", "High E"]
+  };
+
+  // --- DOM Elements ---
+  const highwayCanvas = document.getElementById("highwayCanvas");
+  const ctx = highwayCanvas.getContext("2d");
+  const chordCanvas = document.getElementById("chordDiagram");
+  const cctx = chordCanvas.getContext("2d");
+  const trackSelect = document.getElementById("trackSelect");
+  const tempoSlider = document.getElementById("tempoSlider");
+  const tempoVal = document.getElementById("tempoVal");
+  const playBtn = document.getElementById("playBtn");
+  const micBtn = document.getElementById("micBtn");
+  const currentChordNameEl = document.getElementById("currentChordName");
+  const detectedNoteEl = document.getElementById("detectedNote");
+  const pitchStatusEl = document.getElementById("pitchStatus");
+  const scoreDisplay = document.getElementById("scoreDisplay");
+
+  // --- State ---
+  let isPlaying = false;
+  let bpm = 80;
+  let startTime = 0;
+  let lastBeatIndex = -1;
+  let hits = 0;
+  const scoredBeats = new Set();
+
+  // Audio / Mic State
+  let audioCtx = null;
+  let analyser = null;
+  let micStream = null;
+  let micActive = false;
+  let detectedNote = null;
+
+  const STRING_NAMES = ["E", "A", "D", "G", "B", "e"];
+  const NOTE_STRINGS = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+
+  // --- Metronome Click ---
+  function playClick(accent = false) {
+    if (!audioCtx) {
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    }
+    if (audioCtx.state === "suspended") audioCtx.resume();
+
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = "triangle";
+    osc.frequency.value = accent ? 880 : 540;
+
+    gain.gain.setValueAtTime(0.12, audioCtx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.06);
+
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    osc.start();
+    osc.stop(audioCtx.currentTime + 0.06);
+  }
+
+  // --- Draw Chord Diagram ---
+  function drawChordDiagram(chordKey) {
+    const chord = CHORDS[chordKey] || CHORDS.G;
+    const w = chordCanvas.width;
+    const h = chordCanvas.height;
+    cctx.clearRect(0, 0, w, h);
+
+    const left = 28;
+    const top = 34;
+    const gridW = w - 56;
+    const gridH = 128;
+    const stringGap = gridW / 5;
+    const fretGap = gridH / 4;
+
+    // Nut
+    cctx.fillStyle = "#f8fafc";
+    cctx.fillRect(left - 2, top - 4, gridW + 4, 5);
+
+    // Frets
+    cctx.strokeStyle = "#475569";
+    cctx.lineWidth = 1.5;
+    for (let f = 0; f <= 4; f++) {
+      const y = top + f * fretGap;
+      cctx.beginPath();
+      cctx.moveTo(left, y);
+      cctx.lineTo(left + gridW, y);
+      cctx.stroke();
+    }
+
+    // Strings & Finger Dots
+    cctx.font = "bold 12px sans-serif";
+    cctx.textAlign = "center";
+    for (let s = 0; s < 6; s++) {
+      const x = left + s * stringGap;
+      cctx.strokeStyle = s < 3 ? "#94a3b8" : "#cbd5e1";
+      cctx.lineWidth = s < 3 ? 2 : 1.2;
+      cctx.beginPath();
+      cctx.moveTo(x, top);
+      cctx.lineTo(x, top + gridH);
+      cctx.stroke();
+
+      const fret = chord.frets[s];
+      if (fret === -1) {
+        cctx.fillStyle = "#ef4444";
+        cctx.fillText("X", x, top - 12);
+      } else if (fret === 0) {
+        cctx.fillStyle = "#10b981";
+        cctx.fillText("O", x, top - 12);
+      } else {
+        const dotY = top + (fret - 0.5) * fretGap;
+        cctx.fillStyle = chord.color;
+        cctx.beginPath();
+        cctx.arc(x, dotY, 8.5, 0, Math.PI * 2);
+        cctx.fill();
+        cctx.fillStyle = "#0f172a";
+        cctx.fillText(String(fret), x, dotY + 4);
+      }
+    }
+  }
+
+  // --- Pitch Detection (Autocorrelation) ---
+  async function toggleMic() {
+    if (micActive) {
+      if (micStream) micStream.getTracks().forEach((t) => t.stop());
+      micActive = false;
+      micBtn.textContent = "Enable Mic Pitch";
+      micBtn.classList.remove("active");
+      detectedNoteEl.textContent = "--";
+      pitchStatusEl.textContent = "Mic off · Visual + click mode";
+      pitchStatusEl.classList.remove("match");
+      return;
+    }
+
+    try {
+      if (!audioCtx) {
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      }
+      if (audioCtx.state === "suspended") await audioCtx.resume();
+
+      micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const source = audioCtx.createMediaStreamSource(micStream);
+      analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 2048;
+      source.connect(analyser);
+
+      micActive = true;
+      micBtn.textContent = "Mic Listening";
+      micBtn.classList.add("active");
+      pitchStatusEl.textContent = "Play your guitar...";
+      updatePitch();
+    } catch (err) {
+      pitchStatusEl.textContent = "Mic permission denied";
+    }
+  }
+
+  function autoCorrelate(buf, sampleRate) {
+    let size = buf.length;
+    let rms = 0;
+    for (let i = 0; i < size; i++) rms += buf[i] * buf[i];
+    rms = Math.sqrt(rms / size);
+    if (rms < 0.015) return -1;
+
+    let r1 = 0;
+    let r2 = size - 1;
+    const thres = 0.2;
+    for (let i = 0; i < size / 2; i++) {
+      if (Math.abs(buf[i]) < thres) {
+        r1 = i;
+        break;
+      }
+    }
+    for (let i = 1; i < size / 2; i++) {
+      if (Math.abs(buf[size - i]) < thres) {
+        r2 = size - i;
+        break;
+      }
+    }
+
+    const trimmed = buf.slice(r1, r2);
+    size = trimmed.length;
+    if (size < 2) return -1;
+
+    const c = new Array(size).fill(0);
+    for (let i = 0; i < size; i++) {
+      for (let j = 0; j < size - i; j++) {
+        c[i] += trimmed[j] * trimmed[j + i];
+      }
+    }
+
+    let d = 0;
+    while (d < size - 1 && c[d] > c[d + 1]) d++;
+
+    let maxval = -1;
+    let maxpos = -1;
+    for (let i = d; i < size; i++) {
+      if (c[i] > maxval) {
+        maxval = c[i];
+        maxpos = i;
+      }
+    }
+    if (maxpos <= 0) return -1;
+    return sampleRate / maxpos;
+  }
+
+  function updatePitch() {
+    if (!micActive || !analyser) return;
+
+    const buf = new Float32Array(analyser.fftSize);
+    analyser.getFloatTimeDomainData(buf);
+    const freq = autoCorrelate(buf, audioCtx.sampleRate);
+
+    if (freq > 70 && freq < 1000) {
+      const noteNum = Math.round(12 * (Math.log(freq / 440) / Math.log(2)) + 69);
+      const noteIndex = ((noteNum % 12) + 12) % 12;
+      const noteName = NOTE_STRINGS[noteIndex];
+      detectedNote = noteName;
+      detectedNoteEl.textContent = `${noteName} (${Math.round(freq)} Hz)`;
+    } else {
+      detectedNote = null;
+    }
+
+    requestAnimationFrame(updatePitch);
+  }
+
+  function drawRoundedRect(context, x, y, width, height, radius) {
+    if (typeof context.roundRect === "function") {
+      context.beginPath();
+      context.roundRect(x, y, width, height, radius);
+      return;
+    }
+    const r = Math.min(radius, width / 2, height / 2);
+    context.beginPath();
+    context.moveTo(x + r, y);
+    context.arcTo(x + width, y, x + width, y + height, r);
+    context.arcTo(x + width, y + height, x, y + height, r);
+    context.arcTo(x, y + height, x, y, r);
+    context.arcTo(x, y, x + width, y, r);
+    context.closePath();
+  }
+
+  // --- Render Note Highway ---
+  function renderHighway(now) {
+    const w = highwayCanvas.width;
+    const h = highwayCanvas.height;
+    ctx.clearRect(0, 0, w, h);
+
+    const strikeX = 95;
+    const topPad = 36;
+    const bottomPad = 36;
+    const laneH = (h - topPad - bottomPad) / 5;
+
+    // Draw 6 Guitar Strings (High E at top, Low E at bottom like TAB)
+    for (let i = 0; i < 6; i++) {
+      const y = topPad + i * laneH;
+      ctx.strokeStyle = i >= 3 ? "#475569" : "#334155";
+      ctx.lineWidth = 1 + i * 0.35;
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(w, y);
+      ctx.stroke();
+
+      ctx.fillStyle = "#94a3b8";
+      ctx.font = "bold 13px sans-serif";
+      ctx.fillText(STRING_NAMES[5 - i], 16, y + 4);
+    }
+
+    // Strike Line
+    ctx.strokeStyle = "#f59e0b";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(strikeX, 16);
+    ctx.lineTo(strikeX, h - 16);
+    ctx.stroke();
+
+    const seq = TRACKS[trackSelect.value];
+    const beatDuration = 60 / bpm;
+    const pxPerSec = 150;
+    const elapsed = isPlaying ? (now - startTime) / 1000 : 0;
+    const currentBeatFloat = elapsed / beatDuration;
+    const activeBeatIdx = Math.floor(currentBeatFloat);
+
+    if (isPlaying && activeBeatIdx !== lastBeatIndex) {
+      lastBeatIndex = activeBeatIdx;
+      playClick(activeBeatIdx % 4 === 0);
+    }
+
+    const wrappedIdx = ((activeBeatIdx % seq.length) + seq.length) % seq.length;
+    const currentChordKey = seq[wrappedIdx];
+    if (currentChordNameEl.textContent !== currentChordKey) {
+      currentChordNameEl.textContent = currentChordKey;
+      drawChordDiagram(currentChordKey);
+    }
+
+    const targetChord = CHORDS[currentChordKey];
+    if (micActive && detectedNote && targetChord) {
+      if (targetChord.rootNotes.includes(detectedNote)) {
+        pitchStatusEl.textContent = `Nice! ${detectedNote} matches ${currentChordKey}`;
+        pitchStatusEl.classList.add("match");
+        if (isPlaying && !scoredBeats.has(activeBeatIdx)) {
+          scoredBeats.add(activeBeatIdx);
+          hits++;
+          scoreDisplay.textContent = `Hits: ${hits}`;
+        }
+      } else {
+        pitchStatusEl.textContent = `Heard ${detectedNote} · Target: ${targetChord.rootNotes.join("/")}`;
+        pitchStatusEl.classList.remove("match");
+      }
+    }
+
+    const startBeat = Math.max(0, activeBeatIdx - 1);
+    const endBeat = activeBeatIdx + 7;
+    for (let b = startBeat; b <= endBeat; b++) {
+      const chordKey = seq[b % seq.length];
+      const chord = CHORDS[chordKey];
+      const beatTime = b * beatDuration;
+      const x = strikeX + (beatTime - elapsed) * pxPerSec;
+      const blockW = Math.max(46, beatDuration * pxPerSec - 12);
+      if (x + blockW < 0 || x > w) continue;
+
+      const isHit = scoredBeats.has(b);
+      const blockColor = isHit ? "#10b981" : chord.color;
+      ctx.fillStyle = blockColor;
+      ctx.globalAlpha = b < activeBeatIdx ? 0.35 : 0.92;
+
+      for (let s = 0; s < 6; s++) {
+        const fret = chord.frets[s];
+        if (fret === -1) continue;
+        const y = topPad + (5 - s) * laneH;
+        drawRoundedRect(ctx, x, y - 11, blockW, 22, 6);
+        ctx.fill();
+
+        ctx.fillStyle = "#0f172a";
+        ctx.font = "bold 12px sans-serif";
+        ctx.fillText(fret === 0 ? "0" : String(fret), x + 12, y + 4);
+        ctx.fillStyle = blockColor;
+      }
+
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = blockColor;
+      ctx.font = "bold 14px sans-serif";
+      ctx.fillText(chordKey, x + 4, 22);
+    }
+
+    requestAnimationFrame(renderHighway);
+  }
+
+  // --- Event Listeners ---
+  tempoSlider.addEventListener("input", (e) => {
+    const newBpm = Number(e.target.value);
+    if (isPlaying) {
+      const now = performance.now();
+      const beatPos = (now - startTime) / (60000 / bpm);
+      startTime = now - beatPos * (60000 / newBpm);
+    }
+    bpm = newBpm;
+    tempoVal.textContent = bpm;
+  });
+
+  trackSelect.addEventListener("change", () => {
+    hits = 0;
+    scoredBeats.clear();
+    scoreDisplay.textContent = "Hits: 0";
+    if (isPlaying) {
+      startTime = performance.now();
+      lastBeatIndex = -1;
+    }
+  });
+
+  playBtn.addEventListener("click", () => {
+    isPlaying = !isPlaying;
+    if (isPlaying) {
+      startTime = performance.now();
+      lastBeatIndex = -1;
+      scoredBeats.clear();
+      playBtn.textContent = "Stop Highway";
+    } else {
+      playBtn.textContent = "Start Highway";
+    }
+  });
+
+  micBtn.addEventListener("click", toggleMic);
+
+  // Initialize
+  drawChordDiagram("G");
+  requestAnimationFrame(renderHighway);
+</script>
